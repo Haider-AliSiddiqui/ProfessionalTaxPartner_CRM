@@ -36,7 +36,17 @@ export const roleLabels = {
   social_media: "Social Media",
   senior_technical: "Senior Technical",
   jn_technical: "JN Technical",
+  // Banker sits outside the staff hierarchy in roleOrder: it is a restricted
+  // read-only sub-account bound to one employee (assignedEmployeeId), staffed
+  // only by the Admin. Keeping it out of roleOrder means every existing
+  // reportableRoles/isRoleBelow scope stays exactly as it was.
+  banker: "Banker",
 };
+
+// Roles any staff account (or the login portal map) may hold. Banker is a
+// directory role, not a staff role: it never appears in reportableRoles, so no
+// existing role can staff, rank against, or assign clients to it.
+export const directoryRoles = [...roleOrder, "banker"];
 
 export function normalizeRole(role) {
   return String(role || "").toLowerCase().replaceAll(" ", "_");

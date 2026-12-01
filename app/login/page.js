@@ -22,6 +22,7 @@ const portalForRole = {
   social_media: "/social-media/dashboard",
   senior_technical: "/senior-technical/dashboard",
   jn_technical: "/jn-technical/dashboard",
+  banker: "/banker/dashboard",
 };
 
 function PasswordField({

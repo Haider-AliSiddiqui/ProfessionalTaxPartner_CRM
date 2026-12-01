@@ -24,7 +24,45 @@ service cloud.firestore {
     }
 
     function directoryRoles() {
-      return ['admin', 'sub_admin', 'social_media', 'senior_technical', 'jn_technical'];
+      return ['admin', 'sub_admin', 'social_media', 'senior_technical', 'jn_technical', 'banker'];
+    }
+
+    // ── Banker scope (Admin-staffed restricted sub-accounts) ──
+    // A banker reads only the clients assigned to the employee its
+    // assignedEmployeeId points at. The check is field-to-field inside one
+    // document get, so a banker cannot widen it by guessing ids, changing URLs,
+    // or issuing hand-crafted queries — the query shape itself must match.
+    function isBanker() {
+      return myProfile().role == 'banker';
+    }
+
+    function bankerAssignedEmployeeUid() {
+      let value = myProfile().get('assignedEmployeeId', null);
+      return value is string ? value : '';
+    }
+
+    function bankerCanReadClient(client) {
+      return isBanker()
+        && myProfile().status == 'active'
+        && bankerAssignedEmployeeUid() != ''
+        && client.get('assignedTo', null) == bankerAssignedEmployeeUid();
+    }
+
+    function isBankerClientListQuery() {
+      let assignedToFilter = request.query.get('assignedTo', null);
+      return isBanker()
+        && myProfile().status == 'active'
+        && assignedToFilter is map
+        && assignedToFilter.get('operator', null) == '=='
+        && assignedToFilter.get('value', null) == bankerAssignedEmployeeUid();
+    }
+
+    function isBankerPaymentListQuery() {
+      let clientFilter = request.query.get('clientId', null);
+      return isBanker()
+        && myProfile().status == 'active'
+        && clientFilter is map
+        && clientFilter.get('operator', null) == 'in';
     }
 
     function roleRank(role) {
@@ -537,20 +575,76 @@ service cloud.firestore {
         ]);
     }
 
+    // Banker accounts: created, updated and listed only by an active Admin
+    // holding manage_employees. No other role (and never a banker itself) can
+    // create or edit one; a banker may only read its own document.
+    function canManageBanker(data) {
+      return myProfile().role == 'admin'
+        && myProfile().status == 'active'
+        && hasPermission('manage_employees');
+    }
+
+    function canCreateBanker(data) {
+      return canManageBanker(data)
+        && data.role == 'banker'
+        && data.status in ['active', 'inactive']
+        && data.createdBy == request.auth.uid
+        && data.permissions is list
+        && data.permissions.size() == 0
+        && data.assignedEmployeeId is string
+        && (data.status == 'inactive' || data.assignedEmployeeId != '');
+    }
+
+    function canUpdateBanker(uid, oldData, newData) {
+      return canManageBanker(oldData)
+        && oldData.role == 'banker'
+        && uid != request.auth.uid
+        && newData.diff(oldData).affectedKeys().hasOnly([
+          'name', 'phone', 'email', 'assignedEmployeeId',
+          'assignedEmployeeName', 'status', 'updatedAt'
+        ])
+        && (!newData.diff(oldData).affectedKeys().hasAny(['status'])
+          || newData.status in ['active', 'inactive'])
+        && (!newData.diff(oldData).affectedKeys().hasAny(['assignedEmployeeId'])
+          || (newData.assignedEmployeeId is string
+            && (newData.assignedEmployeeId == ''
+              || (activeUser(newData.assignedEmployeeId)
+                && get(/databases/$(database)/documents/users/$(newData.assignedEmployeeId)).data.role in teamRoles()))))
+        && (!newData.diff(oldData).affectedKeys().hasAny(['status'])
+          || newData.status != 'active'
+          || (newData.get('assignedEmployeeId', oldData.assignedEmployeeId) != ''));
+    }
+
+    function isBankerListQuery() {
+      let roleFilter = request.query.get('role', null);
+      return myProfile().role == 'admin'
+        && myProfile().status == 'active'
+        && hasPermission('manage_employees')
+        && roleFilter is map
+        && roleFilter.get('operator', null) == '=='
+        && roleFilter.get('value', null) == 'banker';
+    }
+
     match /users/{uid} {
       allow get: if canReadUser(uid, resource.data)
+        // A banker may read its own profile; its scope check needs only the
+        // fields the rule already sees, so no client data is involved.
+        || (uid == request.auth.uid && isBanker())
         || (isRecoveryLookup()
           && resource.data.keys().hasOnly([
             'uid', 'name', 'email', 'phone', 'role'
           ]));
       allow list: if canListTeam(uid, resource.data)
         || canListEmployees(uid, resource.data)
-        || canListManagedChain(uid, resource.data);
+        || canListManagedChain(uid, resource.data)
+        || (isBankerListQuery() && resource.data.role == 'banker');
       allow create: if request.resource.data.uid == uid
         && (isBootstrapAdmin(request.resource.data)
-          || canCreateEmployee(request.resource.data));
+          || canCreateEmployee(request.resource.data)
+          || canCreateBanker(request.resource.data));
       allow update: if request.resource.data.uid == uid
-        && canUpdateEmployee(uid, resource.data, request.resource.data);
+        && (canUpdateEmployee(uid, resource.data, request.resource.data)
+          || canUpdateBanker(uid, resource.data, request.resource.data));
       // A manager may delete an employee it is allowed to manage: the same
       // scope, rank and permission checks as canUpdateEmployee, and never an
       // Admin account (roleRank guards that) or the caller's own record.
@@ -573,6 +667,8 @@ service cloud.firestore {
       // abort the create. The create branch below is what actually vetts the
       // write; the get is only the transaction's read-before-write step.
       allow get, list: if canAccessClient(resource.data)
+        || bankerCanReadClient(resource.data)
+        || (isBankerClientListQuery() && bankerCanReadClient(resource.data))
         || (resource == null
           && request.method == 'get'
           && hasActiveRole()
@@ -616,6 +712,15 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get, list: if hasActiveRole()
         && (myProfile().role == 'admin'
+          // Banker payment scope (§6): the payment's client must itself be
+          // within the banker's assigned-employee scope — the same field-to-field
+          // check the client read uses, so no other employee's payment data is
+          // reachable through any query shape.
+          || (isBanker()
+            && resource.data.clientId is string
+            && exists(/databases/$(database)/documents/clients/$(resource.data.clientId))
+            && bankerCanReadClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data)
+            && isBankerPaymentListQuery())
           || (resource.data.clientId is string
             && exists(/databases/$(database)/documents/clients/$(resource.data.clientId))
             && canAccessClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data)));
