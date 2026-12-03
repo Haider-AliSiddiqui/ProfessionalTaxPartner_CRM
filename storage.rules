@@ -27,6 +27,14 @@ service firebase.storage {
         return get(/databases/(default)/documents/users/$(request.auth.uid)).data;
       }
 
+      function bankerAssignedEmployeeIds() {
+        let savedIds = myProfile().get('assignedEmployeeIds', []);
+        let legacyId = myProfile().get('assignedEmployeeId', '');
+        return savedIds is list && savedIds.size() > 0
+          ? savedIds
+          : (legacyId is string && legacyId != '' ? [legacyId] : []);
+      }
+
       function roleRank(role) {
         return role == 'admin' ? 4
           : role == 'sub_admin' ? 3
@@ -70,14 +78,19 @@ service firebase.storage {
         return hasActiveRole()
           && isLiveClient()
           && (myProfile().role == 'admin'
-            || clientData().assignedTo == request.auth.uid
-            || clientData().assignedBy == request.auth.uid
-            || clientData().createdBy == request.auth.uid
-            || (clientData().assignedTo is string
-              && roleRank(myProfile().role) >= 0
-              && roleRank(get(/databases/(default)/documents/users/$(clientData().assignedTo)).data.role) > roleRank(myProfile().role)
-              && (myProfile().role in ['sub_admin', 'social_media']
-                || isManagedByCaller(get(/databases/(default)/documents/users/$(clientData().assignedTo)).data))));
+            || (myProfile().role == 'banker'
+              && clientData().createdBy == request.auth.uid
+              && clientData().assignedTo is string
+              && bankerAssignedEmployeeIds().hasAny([clientData().assignedTo]))
+            || (myProfile().role != 'banker'
+              && (clientData().assignedTo == request.auth.uid
+                || clientData().assignedBy == request.auth.uid
+                || clientData().createdBy == request.auth.uid
+                || (clientData().assignedTo is string
+                  && roleRank(myProfile().role) >= 0
+                  && roleRank(get(/databases/(default)/documents/users/$(clientData().assignedTo)).data.role) > roleRank(myProfile().role)
+                  && (myProfile().role in ['sub_admin', 'social_media']
+                    || isManagedByCaller(get(/databases/(default)/documents/users/$(clientData().assignedTo)).data))))));
       }
 
       // Uploading is part of creating a client, and the upload happens BEFORE

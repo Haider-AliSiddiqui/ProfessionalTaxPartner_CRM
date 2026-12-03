@@ -37,7 +37,8 @@ export const roleLabels = {
   senior_technical: "Senior Technical",
   jn_technical: "JN Technical",
   // Banker sits outside the staff hierarchy in roleOrder: it is a restricted
-  // read-only sub-account bound to one employee (assignedEmployeeId), staffed
+  // read-only sub-account bound to assigned employees
+  // (assignedEmployeeIds), staffed
   // only by the Admin. Keeping it out of roleOrder means every existing
   // reportableRoles/isRoleBelow scope stays exactly as it was.
   banker: "Banker",

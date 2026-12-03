@@ -57,6 +57,14 @@ function formatMoney(value) {
   return `Rs. ${Number(value || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
 }
 
+function bankerEmployeeIds(banker) {
+  const savedIds = Array.isArray(banker?.assignedEmployeeIds)
+    ? banker.assignedEmployeeIds
+    : [];
+  const legacyId = banker?.assignedEmployeeId;
+  const ids = savedIds.filter((uid) => typeof uid === "string" && uid);
+  return [...new Set(ids.length ? ids : typeof legacyId === "string" && legacyId ? [legacyId] : [])];
+}
 // Work done between 10 AM and 5 PM counts as "Morning"; anything after 5 PM counts as "Night".
 function workShiftFromTime(workTime) {
   const match = /^(\d{1,2}):(\d{2})$/.exec(String(workTime || "").trim());
@@ -439,7 +447,7 @@ function WorkspaceView({ section, role, clients, employeeRecords, assignableEmpl
   const sectionMeta = {
     Clients: { title: "Clients", subtitle: "Only clients available to your current role are shown.", action: "Add client" },
     Employees: { title: "Employees", subtitle: "Manage team access and assigned workload.", action: "Add employee" },
-    Bankers: { title: "Bankers", subtitle: "Banker sub-accounts scoped to one employee&apos;s clients. Admin only.", action: "Add banker" },
+    Bankers: { title: "Bankers", subtitle: "Bankers see only clients they created for their assigned employees. Admin only.", action: "Add banker" },
     Services: { title: "Services", subtitle: "Your practice services and their active client assignments.", action: "Add service" },
     Payments: { title: "Payments", subtitle: "Track received installments and outstanding balances.", action: "Record payment" },
     Reports: { title: "Reports", subtitle: "Operational reports generated from authorized records.", action: "Export report" },
@@ -533,7 +541,7 @@ function WorkspaceView({ section, role, clients, employeeRecords, assignableEmpl
     return counts;
   }, [clients]);
   const filteredBankers = useMemo(
-    () => bankerRecords.filter((banker) => `${banker.name} ${banker.email} ${banker.assignedEmployeeName || ""}`.toLowerCase().includes(normalizedQuery)),
+    () => bankerRecords.filter((banker) => `${banker.name} ${banker.email} ${(banker.assignedEmployeeNames || [banker.assignedEmployeeName]).join(" ")}`.toLowerCase().includes(normalizedQuery)),
     [bankerRecords, normalizedQuery],
   );
   const showAction = !readOnlyPreview && ((section === "Employees" && canManageEmployees) || (section === "Bankers" && canManageBankers) || (section === "Clients" && canAddClient) || (section === "Services" && canManageServices) || (section === "Payments" && clients.length > 0));
@@ -557,13 +565,13 @@ function WorkspaceView({ section, role, clients, employeeRecords, assignableEmpl
     : null;
 
   return <section className="workspace-view">
-    <div className="workspace-header"><div><p className="eyebrow">{role} workspace</p><h2>{meta.title}</h2><p>{meta.subtitle}</p></div>{section === "Excel records" ? <button className="primary-button" onClick={() => downloadExcelRecords(filteredClients)}><Icon name="file" size={16} /> {meta.action}</button> : showAction && <button className="primary-button" onClick={() => onAction(section === "Employees" ? "employee" : section === "Clients" ? "client" : section === "Services" ? "service" : "payment")}><Icon name="plus" size={17} /> {meta.action}</button>}</div>
+    <div className="workspace-header"><div><p className="eyebrow">{role} workspace</p><h2>{meta.title}</h2><p>{meta.subtitle}</p></div>{section === "Excel records" ? <button className="primary-button" onClick={() => downloadExcelRecords(filteredClients)}><Icon name="file" size={16} /> {meta.action}</button> : showAction && <button className="primary-button" onClick={() => onAction(section === "Employees" ? "employee" : section === "Clients" ? "client" : section === "Bankers" ? "banker" : section === "Services" ? "service" : "payment")}><Icon name="plus" size={17} /> {meta.action}</button>}</div>
     <div className="workspace-summary"><div className="summary-tile"><span>Visible records</span><strong>{section === "Employees" ? filteredEmployees.length : section === "Services" ? filteredServices.length : section === "Payments" ? filteredPayments.length : filteredClients.length}</strong><small>Scoped to your access</small></div><div className="summary-tile"><span>Active {section.toLowerCase()}</span><strong>{section === "Employees" ? filteredEmployees.filter((item) => item.status === "Active").length : section === "Services" ? filteredServices.filter((item) => item.status === "Active").length : section === "Payments" ? filteredPayments.length : filteredClients.filter((item) => item.status !== "Completed").length}</strong><small>Currently in progress</small></div><div className="summary-tile"><span>Role scope</span><strong className="scope-value">{role}</strong><small><span className="secure-dot" /> Protected view</small></div></div>
     <div className="panel workspace-panel"><div className="workspace-toolbar"><div className="search-box"><Icon name="search" size={16} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={`Search ${section.toLowerCase()}...`} /></div><button className="filter-button">Filter <span>⌄</span></button></div>
       {section === "Clients" && !readOnlyPreview && filteredClients.length > 0 && <form className="form-grid employee-form" onSubmit={(event) => { event.preventDefault(); const formData = new FormData(event.currentTarget); const client = clients.find((item) => item.id === formData.get("clientId")); if (client) onClientStatusChange(client, formData.get("status")); }}><label>Client work status<select name="clientId" required defaultValue="">{filteredClients.map((client) => <option key={client.id} value={client.id}>{client.name} · {client.work || client.provider}</option>)}</select></label><label>Status<select name="status" defaultValue="Pending">{["New", "Pending", "In Progress", "Completed", "Cancelled"].map((status) => <option key={status}>{status}</option>)}</select></label><div className="modal-actions"><button className="primary-button">Update work status</button></div></form>}
       {section === "Clients" && !readOnlyPreview && activeAssignableEmployees.length > 0 && <form className="form-grid employee-form" onSubmit={(event) => { event.preventDefault(); const formData = new FormData(event.currentTarget); onClientTransfer(formData.get("clientId"), formData.get("assignedTo")); }}><label>Client to reassign<select name="clientId" required defaultValue="">{filteredClients.map((client) => <option key={client.id} value={client.id}>{client.name} · {client.owner}</option>)}</select></label><label>New assignee<select name="assignedTo" required defaultValue=""><option value={currentUid}>{role === "admin" ? "Admin" : role} · Myself</option>{activeAssignableEmployees.map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name} · {employee.role}</option>)}</select></label><div className="modal-actions"><button className="primary-button">Reassign client</button></div></form>}
       {section === "Employees" && <div className="table-scroll"><table><thead><tr><th>Employee</th><th>Role</th><th>Assigned clients</th><th>Account status</th><th>Created by</th>{!readOnlyPreview && <th>Actions</th>}</tr></thead><tbody>{filteredEmployees.map((employee) => <tr key={employee.uid}><td><div className="client-cell"><div className="client-avatar mint">{employee.initials}</div><div><strong>{employee.name}</strong><span>{employee.email}</span></div></div></td><td>{employee.role}</td><td>{clientsPerAssignee.get(employee.uid) || 0} clients</td><td><span className={`status-badge ${employee.status === "Active" ? "completed" : "pending"}`}><i />{employee.status}</span></td><td>{employee.createdBy === currentUid ? "You" : employee.createdBy}</td>{!readOnlyPreview && <td><button className="text-button" onClick={() => onEditEmployee(employee)}>Edit</button><button className="text-button" onClick={() => onResetEmployeePassword(employee)}>Reset password</button><button className="client-delete-button" onClick={() => onDeleteEmployee(employee)}>Delete</button></td>}</tr>)}</tbody></table></div>}
-      {section === "Bankers" && <div className="table-scroll"><table><thead><tr><th>Banker</th><th>Phone</th><th>Email</th><th>Assigned Employee</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredBankers.map((banker) => <tr key={banker.uid}><td><div className="client-cell"><div className="client-avatar mint">{banker.name?.split(" ").map((word) => word[0]).join("").slice(0, 2).toUpperCase()}</div><div><strong>{banker.name}</strong><span>{banker.uid}</span></div></div></td><td>{banker.phone || "-"}</td><td>{banker.email || "-"}</td><td>{banker.assignedEmployeeName || "Unassigned"}</td><td><span className={`status-badge ${banker.status === "active" ? "completed" : "pending"}`}><i />{banker.status === "active" ? "Active" : "Inactive"}</span></td><td><button className="text-button" onClick={() => onEditBanker(banker)}>Edit</button><button className="text-button" onClick={() => onResetBankerPassword(banker)}>Reset password</button><button className="client-delete-button" onClick={() => onDeactivateBanker(banker)}>{banker.status === "active" ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table>{filteredBankers.length === 0 && <div className="empty-state">No banker accounts yet.</div>}{bankersError && <div className="empty-state" role="alert">{bankersError}</div>}</div>}
+      {section === "Bankers" && <div className="table-scroll"><table><thead><tr><th>Banker</th><th>Phone</th><th>Email</th><th>Assigned Employees</th><th>Status</th><th>Actions</th></tr></thead><tbody>{filteredBankers.map((banker) => <tr key={banker.uid}><td><div className="client-cell"><div className="client-avatar mint">{banker.name?.split(" ").map((word) => word[0]).join("").slice(0, 2).toUpperCase()}</div><div><strong>{banker.name}</strong><span>{banker.uid}</span></div></div></td><td>{banker.phone || "-"}</td><td>{banker.email || "-"}</td><td>{(banker.assignedEmployeeNames || (banker.assignedEmployeeName ? [banker.assignedEmployeeName] : [])).join(", ") || "Unassigned"}</td><td><span className={`status-badge ${banker.status === "active" ? "completed" : "pending"}`}><i />{banker.status === "active" ? "Active" : "Inactive"}</span></td><td><button className="text-button" onClick={() => onEditBanker(banker)}>Edit</button><button className="text-button" onClick={() => onResetBankerPassword(banker)}>Reset password</button><button className="client-delete-button" onClick={() => onDeactivateBanker(banker)}>{banker.status === "active" ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table>{filteredBankers.length === 0 && <div className="empty-state">No banker accounts yet.</div>}{bankersError && <div className="empty-state" role="alert">{bankersError}</div>}</div>}
       {section === "Employees" && !readOnlyPreview && canManagePermissions && filteredEmployees.length > 0 && <form className="form-grid employee-form" onSubmit={(event) => { event.preventDefault(); onEmployeePermissionsChange(permissionEmployeeUid, permissionDrafts); }}>
         <label>Employee permissions<select required value={permissionEmployeeUid} onChange={(event) => { const employee = filteredEmployees.find((item) => item.uid === event.target.value); setPermissionEmployeeUid(event.target.value); setPermissionDrafts(employee?.permissions || []); }}><option value="">Choose employee</option>{filteredEmployees.map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name}</option>)}</select></label>
         <div className="permission-checkboxes">{["manage_employees", "manage_permissions", "manage_lower_employees", "manage_junior_employees", "manage_clients", "manage_assignments"].map((permission) => <label key={permission}><input type="checkbox" checked={permissionDrafts.includes(permission)} onChange={(event) => setPermissionDrafts((current) => event.target.checked ? [...new Set([...current, permission])] : current.filter((item) => item !== permission))} />{permission.replaceAll("_", " ")}</label>)}</div>
@@ -625,10 +633,9 @@ export function CrmWorkspace({ initialSession }) {
   const [paymentEditForm, setPaymentEditForm] = useState({ id: "", clientId: "", amount: "", date: "", usedFor: "" });
   const [serviceForm, setServiceForm] = useState({ name: "", category: "" });
   const [employeeEditForm, setEmployeeEditForm] = useState({ uid: "", name: "", email: "", phone: "", role: "" });
-  // Add banker form mirrors the employee form; assignedEmployeeId is required
-  // for an active banker (validated in the data layer as well).
-  const [bankerForm, setBankerForm] = useState({ name: "", phone: "", email: "", password: "", assignedEmployeeId: "", status: "active" });
-  const [bankerEditForm, setBankerEditForm] = useState({ uid: "", name: "", phone: "", email: "", assignedEmployeeId: "", status: "active" });
+  // Active bankers require at least one employee assignment.
+  const [bankerForm, setBankerForm] = useState({ name: "", phone: "", email: "", password: "", assignedEmployeeIds: [], status: "active" });
+  const [bankerEditForm, setBankerEditForm] = useState({ uid: "", name: "", phone: "", email: "", assignedEmployeeIds: [], status: "active" });
   const [newEmployeeRole, setNewEmployeeRole] = useState("");
   const [passwordResetForm, setPasswordResetForm] = useState({ uid: "", password: "", confirmPassword: "" });
   // Every role a caller outranks, mirroring roleOrder in app/lib/roles.js:
@@ -1105,7 +1112,7 @@ export function CrmWorkspace({ initialSession }) {
     try {
       const result = await requestApi("bankers", "POST", bankerForm);
       if (result?.banker) setBankerRecords((current) => [result.banker, ...current]);
-      setBankerForm({ name: "", phone: "", email: "", password: "", assignedEmployeeId: "", status: "active" });
+      setBankerForm({ name: "", phone: "", email: "", password: "", assignedEmployeeIds: [], status: "active" });
       setModal(null);
       setActiveNav("Bankers");
     } catch (error) {
@@ -1116,7 +1123,7 @@ export function CrmWorkspace({ initialSession }) {
     }
   };
   const openBankerEdit = (banker) => {
-    setBankerEditForm({ uid: banker.uid, name: banker.name || "", phone: banker.phone || "", email: banker.email || "", assignedEmployeeId: banker.assignedEmployeeId || "", status: banker.status || "active" });
+    setBankerEditForm({ uid: banker.uid, name: banker.name || "", phone: banker.phone || "", email: banker.email || "", assignedEmployeeIds: bankerEmployeeIds(banker), status: banker.status || "active" });
     setModal("edit-banker");
   };
   const submitBankerEdit = async (event) => {
@@ -1127,8 +1134,8 @@ export function CrmWorkspace({ initialSession }) {
     setDataError("");
     try {
       const { uid, email, ...updates } = bankerEditForm;
-      await requestApi("bankers", "PATCH", { uid, ...updates });
-      setBankerRecords((current) => current.map((record) => (record.uid === uid ? { ...record, ...updates, assignedEmployeeName: employeeRecords.find((employee) => employee.uid === updates.assignedEmployeeId)?.name || record.assignedEmployeeName } : record)));
+      const result = await requestApi("bankers", "PATCH", { uid, ...updates });
+      setBankerRecords((current) => current.map((record) => (record.uid === uid ? { ...record, ...result.banker } : record)));
       setModal(null);
       setActiveNav("Bankers");
     } catch (error) {
@@ -1152,7 +1159,7 @@ export function CrmWorkspace({ initialSession }) {
   };
   const openBankerPasswordReset = (banker) => {
     setModal("reset-banker-password");
-    setBankerEditForm({ uid: banker.uid, name: banker.name || "", phone: banker.phone || "", email: banker.email || "", assignedEmployeeId: banker.assignedEmployeeId || "", status: banker.status || "active" });
+    setBankerEditForm({ uid: banker.uid, name: banker.name || "", phone: banker.phone || "", email: banker.email || "", assignedEmployeeIds: bankerEmployeeIds(banker), status: banker.status || "active" });
   };
   const submitBankerPasswordReset = async (event) => {
     event.preventDefault();
@@ -1465,23 +1472,48 @@ export function CrmWorkspace({ initialSession }) {
               <label>Phone<input required type="tel" value={bankerForm.phone} onChange={(event) => setBankerForm({ ...bankerForm, phone: event.target.value })} placeholder="03XX-XXXXXXX" /></label>
               <label>Email<input required type="email" value={bankerForm.email} onChange={(event) => setBankerForm({ ...bankerForm, email: event.target.value })} placeholder="banker@ptpconsultant.pk" /></label>
               <PasswordField label="Temporary password" value={bankerForm.password} onChange={(event) => setBankerForm({ ...bankerForm, password: event.target.value })} minLength={8} autoComplete="new-password" required />
-              <label>Assigned employee<select required value={bankerForm.assignedEmployeeId} onChange={(event) => setBankerForm({ ...bankerForm, assignedEmployeeId: event.target.value })}><option value="">Select employee</option>{employeeRecords.filter((employee) => employee.status === "Active").map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name} · {employee.role}</option>)}</select></label>
+              <div className="banker-assignment-field">
+                <strong>Assigned employees</strong>
+                <div className="banker-assignment-options">
+                  {employeeRecords.filter((employee) => employee.status === "Active").map((employee) => (
+                    <label key={employee.uid}>
+                      <input type="checkbox" checked={bankerForm.assignedEmployeeIds.includes(employee.uid)} onChange={(event) => setBankerForm((current) => ({ ...current, assignedEmployeeIds: event.target.checked ? [...new Set([...current.assignedEmployeeIds, employee.uid])] : current.assignedEmployeeIds.filter((uid) => uid !== employee.uid) }))} />
+                      <span>{employee.name} - {employee.role}</span>
+                    </label>
+                  ))}
+                  {employeeRecords.every((employee) => employee.status !== "Active") && <p className="banker-assignment-empty">No active employees available.</p>}
+                </div>
+              </div>
               <label>Status<select value={bankerForm.status} onChange={(event) => setBankerForm({ ...bankerForm, status: event.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
             </div>
-            <p className="form-note"><Icon name="shield" size={14} /> A banker sees only the clients of the assigned employee — read-only. An active banker must be assigned to an employee.</p>
+            <p className="form-note"><Icon name="shield" size={14} /> A banker sees only their own clients assigned to the employees selected here. Active bankers need at least one assigned employee.</p>
             {dataError && <p className="form-error" role="alert">{dataError}</p>}
-            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary-button" disabled={savingAction !== null}>{savingAction === "banker" ? "Saving..." : "Create banker"}</button></div>
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary-button" disabled={savingAction !== null || (bankerForm.status === "active" && bankerForm.assignedEmployeeIds.length === 0)}>{savingAction === "banker" ? "Saving..." : "Create banker"}</button></div>
           </form> : modal === "edit-banker" ? <form onSubmit={submitBankerEdit}>
             <div className="form-grid">
               <label>Full name<input required value={bankerEditForm.name} onChange={(event) => setBankerEditForm({ ...bankerEditForm, name: event.target.value })} /></label>
               <label>Phone<input required type="tel" value={bankerEditForm.phone} onChange={(event) => setBankerEditForm({ ...bankerEditForm, phone: event.target.value })} /></label>
               <label>Email<input type="email" value={bankerEditForm.email} disabled /></label>
-              <label>Assigned employee<select required value={bankerEditForm.assignedEmployeeId} onChange={(event) => setBankerEditForm({ ...bankerEditForm, assignedEmployeeId: event.target.value })}><option value="">Unassigned (no client access)</option>{employeeRecords.filter((employee) => employee.status === "Active").map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name} · {employee.role}</option>)}</select></label>
+              <div className="banker-assignment-field">
+                <strong>Assigned employees</strong>
+                <div className="banker-assignment-options">
+                  {employeeRecords.filter((employee) => employee.status === "Active" || bankerEditForm.assignedEmployeeIds.includes(employee.uid)).map((employee) => {
+                    const selected = bankerEditForm.assignedEmployeeIds.includes(employee.uid);
+                    return (
+                      <label key={employee.uid}>
+                        <input type="checkbox" checked={selected} disabled={employee.status !== "Active" && !selected} onChange={(event) => setBankerEditForm((current) => ({ ...current, assignedEmployeeIds: event.target.checked ? [...new Set([...current.assignedEmployeeIds, employee.uid])] : current.assignedEmployeeIds.filter((uid) => uid !== employee.uid) }))} />
+                        <span>{employee.name} - {employee.role}{employee.status !== "Active" ? " (Inactive)" : ""}</span>
+                      </label>
+                    );
+                  })}
+                  {employeeRecords.length === 0 && <p className="banker-assignment-empty">No employees available.</p>}
+                </div>
+              </div>
               <label>Status<select value={bankerEditForm.status} onChange={(event) => setBankerEditForm({ ...bankerEditForm, status: event.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></label>
             </div>
-            <p className="form-note"><Icon name="shield" size={14} /> Reassigning immediately switches the banker&apos;s client scope to the new employee&apos;s clients.</p>
+            <p className="form-note"><Icon name="shield" size={14} /> The banker can access their own clients for these employees only. An active banker needs at least one assigned employee.</p>
             {dataError && <p className="form-error" role="alert">{dataError}</p>}
-            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary-button">Save banker</button></div>
+            <div className="modal-actions"><button type="button" className="secondary-button" onClick={() => setModal(null)}>Cancel</button><button type="submit" className="primary-button" disabled={savingAction === "edit-banker" || (bankerEditForm.status === "active" && bankerEditForm.assignedEmployeeIds.length === 0)}>Save banker</button></div>
           </form> : modal === "reset-banker-password" ? <form onSubmit={submitBankerPasswordReset}>
             <p className="form-note"><Icon name="shield" size={14} /> A password reset email is sent to {bankerEditForm.email}. They open the link in their inbox and set the new password.</p>
             {dataError && <p className="form-error" role="alert">{dataError}</p>}

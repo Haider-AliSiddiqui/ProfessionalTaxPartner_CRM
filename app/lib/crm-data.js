@@ -1006,48 +1006,66 @@ async function findClientByIdentity(transaction, identity) {
   );
 }
 
-// Mirrors canManageClientRecordWithProfile in firestore.rules: edit/delete for
-// the Admin, the person who gave the client (creator/assigner), and a Sub Admin
-// / Social Media manager over clients assigned to staff beneath them. Kept in
-// step with the rules so a save the UI offers is never rejected at the database
-// layer (the rules also accept a chain-based manage check via isManagedByCaller,
-// but role rank is what the workspace UI uses, so the two agree here).
+// Mirrors canManageClientRecordWithProfile in firestore.rules. Bankers are
+// limited to their own clients while those clients remain in their assignment
+// scope; other roles retain their existing creator and manager checks.
 function canManageClientRecord(caller, client) {
   if (caller.role === "admin") return true;
+  if (caller.role === "banker") {
+    return (
+      caller.status === "active" &&
+      client.createdBy === caller.uid &&
+      bankerAssignedEmployeeIds(caller).includes(String(client.assignedTo || ""))
+    );
+  }
   if ((client.assignedBy || client.createdBy) === caller.uid) return true;
   if (caller.role === "sub_admin" || caller.role === "social_media") return true;
   return false;
 }
 
-async function createClient(caller, input) {
-  if (!hasPermission(caller, "manage_assignments")) {
+async function createClient(caller, input, { bankerScoped = false } = {}) {
+  const isScopedBanker = bankerScoped && caller.role === "banker";
+  if (!isScopedBanker && !hasPermission(caller, "manage_assignments")) {
     throw new Error("Your account does not have permission to assign clients.");
   }
   const name = String(input.name || "").trim();
   const provider = String(input.provider || "").trim();
-  const assignedTo = String(input.assignedTo || "");
+  const assignedTo = isScopedBanker
+    ? String(input.assignedTo || caller.assignedEmployeeId || "")
+    : String(input.assignedTo || "");
   if (!name || !provider || !assignedTo) {
     throw new Error("Client name, service, and assignee are required.");
+  }
+  if (isScopedBanker && Number(input.totalReceived ?? input.received) !== 0) {
+    throw new Error("A banker can create a client only with no initial payment.");
   }
   // Any employee with the assignment permission may also keep a client for
   // themselves: assigning to your own uid is checked against the caller's own
   // active profile, so it never widens what roles the caller may reach below
   // them — the target is still the same account that passes canAssignTo in the
   // Firestore rules for its own creator.
-  const employees = await getAssignableProfiles(caller);
-  const target =
-    assignedTo === caller.uid
-      ? caller
-      : employees.find((employee) => employee.uid === assignedTo);
-  // Assigning to yourself is always allowed (the target is your own active
-  // profile, which isRoleBelow would reject since nobody is below themselves),
-  // so the rank check only applies to teammates.
-  if (
-    !target ||
-    target.status !== "active" ||
-    (assignedTo !== caller.uid && !isRoleBelow(caller.role, target.role))
-  ) {
-    throw new Error("You are not authorized to assign clients to this employee.");
+  let target;
+  if (isScopedBanker) {
+    target = {
+      uid: assignedTo,
+      name: input.bankerAssignedEmployeeName || caller.assignedEmployeeName || "Assigned employee",
+    };
+  } else {
+    const employees = await getAssignableProfiles(caller);
+    target =
+      assignedTo === caller.uid
+        ? caller
+        : employees.find((employee) => employee.uid === assignedTo);
+    // Assigning to yourself is always allowed (the target is your own active
+    // profile, which isRoleBelow would reject since nobody is below themselves),
+    // so the rank check only applies to teammates.
+    if (
+      !target ||
+      target.status !== "active" ||
+      (assignedTo !== caller.uid && !isRoleBelow(caller.role, target.role))
+    ) {
+      throw new Error("You are not authorized to assign clients to this employee.");
+    }
   }
 
   const cell = normalizeDigitField(input.cell, "Cell number", 11);
@@ -1181,8 +1199,11 @@ async function createClient(caller, input) {
       createdBy: caller.uid,
       createdAt: serverTimestamp(),
     });
-  } catch {
-    throw new Error("This client is already saved.");
+  } catch (error) {
+    if (error.code === "permission-denied") {
+      throw new Error("This client may already exist, or your access changed. Refresh and try again.");
+    }
+    throw error;
   }
   await setDoc(clientRef, client);
   if (paymentRef) {
@@ -1216,6 +1237,28 @@ async function createClient(caller, input) {
       payment: paymentStatus,
     },
   };
+}
+
+async function createBankerClient(caller, input) {
+  if (caller.role !== "banker") {
+    throw new Error("Only a banker can create a scoped client.");
+  }
+  const assignedEmployeeIds = bankerAssignedEmployeeIds(caller);
+  const assignedTo = String(input.assignedTo || input.assignedEmployeeId || caller.assignedEmployeeId || "");
+  if (!assignedEmployeeIds.includes(assignedTo)) {
+    throw new Error("An active employee assignment is required to add a client.");
+  }
+  if (Number(input.totalReceived ?? input.received ?? 0) !== 0) {
+    throw new Error("A banker can create a client only with no initial payment.");
+  }
+  const assignedEmployee = await resolveAssignedEmployee(assignedTo);
+  return createClient(caller, {
+    ...input,
+    assignedTo,
+    bankerAssignedEmployeeName: assignedEmployee.name,
+    totalReceived: 0,
+    received: 0,
+  }, { bankerScoped: true });
 }
 
 async function updateClient(caller, input) {
@@ -1269,10 +1312,10 @@ async function updateClient(caller, input) {
     const cell = normalizeDigitField(input.cell, "Cell number", 11);
     const cnic = normalizeDigitField(input.cnic, "CNIC", 13);
     const email = String(input.email || "").trim().toLowerCase();
-    const visibleClients = await getClientRecords(
-      caller,
-      await getManagedProfiles(caller),
-    );
+    const visibleClients =
+      caller.role === "banker"
+        ? (await getBankerScope(caller)).clients
+        : await getClientRecords(caller, await getManagedProfiles(caller));
     const duplicate = visibleClients.some(
       (record) =>
         record.id !== clientId &&
@@ -1811,8 +1854,8 @@ async function dispatch(profile, path, method, input) {
 }
 
 // ── Banker management (Admin-only) ──────────────────────────────────────────
-// Bankers are users collection documents with role "banker" and an
-// assignedEmployeeId pointing at the staff account whose clients they may read.
+// Bankers are users collection documents with role "banker" and assigned
+// employee IDs scoped to the staff accounts for their own clients.
 // Every action here re-verifies the caller is an active admin holding
 // manage_employees; a banker (or any other role) calling any banker endpoint is
 // rejected before a single document is read.
@@ -1822,11 +1865,63 @@ function assertAdminBankerManager(profile) {
   }
 }
 
+function bankerAssignedEmployeeIds(profile) {
+  const savedIds = Array.isArray(profile.assignedEmployeeIds)
+    ? profile.assignedEmployeeIds
+    : [];
+  const ids = savedIds
+    .filter((uid) => typeof uid === "string")
+    .map((uid) => uid.trim())
+    .filter(Boolean);
+  const legacyId = String(profile.assignedEmployeeId || "").trim();
+  return [...new Set(ids.length ? ids : legacyId ? [legacyId] : [])];
+}
+
+function bankerAssignedEmployeeNames(profile, employeeIds = bankerAssignedEmployeeIds(profile)) {
+  const savedNames = Array.isArray(profile.assignedEmployeeNames)
+    ? profile.assignedEmployeeNames
+    : [];
+  return employeeIds.map((uid, index) =>
+    String(
+      savedNames[index] ||
+      (uid === profile.assignedEmployeeId ? profile.assignedEmployeeName : "") ||
+      "",
+    ),
+  );
+}
+
+function requestedBankerEmployeeIds(input) {
+  if (input.assignedEmployeeIds !== undefined) {
+    if (!Array.isArray(input.assignedEmployeeIds)) {
+      throw new Error("Assigned employees must be provided as a list.");
+    }
+    const ids = input.assignedEmployeeIds.map((uid) => {
+      if (typeof uid !== "string" || !uid.trim()) {
+        throw new Error("Choose valid employee accounts.");
+      }
+      return uid.trim();
+    });
+    return [...new Set(ids)];
+  }
+  const legacyId = input.assignedEmployeeId;
+  if (legacyId === undefined || legacyId === "") return [];
+  if (typeof legacyId !== "string") {
+    throw new Error("Choose valid employee accounts.");
+  }
+  return [legacyId.trim()];
+}
+
 function bankerFromRecord(record) {
   const data = record.data();
+  const assignedEmployeeIds = bankerAssignedEmployeeIds(data);
+  const assignedEmployeeNames = bankerAssignedEmployeeNames(data, assignedEmployeeIds);
   return {
     uid: record.id,
     ...data,
+    assignedEmployeeIds,
+    assignedEmployeeNames,
+    assignedEmployeeId: assignedEmployeeIds[0] || "",
+    assignedEmployeeName: assignedEmployeeNames[0] || "",
     role: normalizeRole(data.role),
     status: data.status === "active" ? "active" : "inactive",
   };
@@ -1841,18 +1936,21 @@ async function getBankers(profile) {
 }
 
 // Validates the assigned employee once for both create and reassign: the
-// account must exist, be active, and be a staff role (anything in roleOrder —
-// never a banker or an admin).
+// account must exist, be active, and be a non-admin employee role.
 async function resolveAssignedEmployee(employeeUid) {
   if (!employeeUid) throw new Error("Choose the employee this banker is assigned to.");
   const snapshot = await getDoc(doc(db, "users", employeeUid));
   if (!snapshot.exists()) throw new Error("Assigned employee not found.");
   const target = snapshot.data();
   if (target.status !== "active") throw new Error("The assigned employee must have an active account.");
-  if (!roleOrder.includes(normalizeRole(target.role))) {
+  if (!roleOrder.slice(1).includes(normalizeRole(target.role))) {
     throw new Error("A banker can only be assigned to an employee account, not to another banker or an admin.");
   }
   return { uid: employeeUid, name: target.name };
+}
+
+async function resolveAssignedEmployees(employeeUids) {
+  return Promise.all(employeeUids.map((employeeUid) => resolveAssignedEmployee(employeeUid)));
 }
 
 function bankerInput({ name, phone, email, password, status }) {
@@ -1872,17 +1970,21 @@ function bankerInput({ name, phone, email, password, status }) {
 
 async function createBanker(caller, input) {
   assertAdminBankerManager(caller);
-  const assigned = await resolveAssignedEmployee(input.assignedEmployeeId);
   const status = String(input.status || "active").trim().toLowerCase();
   if (!["active", "inactive"].includes(status)) throw new Error("Invalid account status.");
+  const assignedEmployees = await resolveAssignedEmployees(
+    requestedBankerEmployeeIds(input),
+  );
+  if (status === "active" && assignedEmployees.length === 0) {
+    throw new Error("An active banker must be assigned to at least one employee.");
+  }
+  const assignedEmployeeIds = assignedEmployees.map((employee) => employee.uid);
+  const assignedEmployeeNames = assignedEmployees.map((employee) => employee.name);
+  const primaryEmployeeId = assignedEmployeeIds[0] || "";
+  const primaryEmployeeName = assignedEmployeeNames[0] || "";
   const fields = bankerInput(input);
   if (typeof input.password !== "string" || input.password.length < 8) {
     throw new Error("A password of at least 8 characters is required.");
-  }
-  // An active banker must be bound to an employee; an inactive one may be
-  // parked without an assignment until it is activated.
-  if (status === "active" && !input.assignedEmployeeId) {
-    throw new Error("An active banker must be assigned to an employee.");
   }
   let secondaryAuth;
   let bankerProfile;
@@ -1898,8 +2000,10 @@ async function createBanker(caller, input) {
       email: fields.email,
       phone: fields.phone,
       role: "banker",
-      assignedEmployeeId: input.assignedEmployeeId || "",
-      assignedEmployeeName: assigned.name,
+      assignedEmployeeIds,
+      assignedEmployeeNames,
+      assignedEmployeeId: primaryEmployeeId,
+      assignedEmployeeName: primaryEmployeeName,
       status,
       createdBy: caller.uid,
       createdAt: serverTimestamp(),
@@ -1908,7 +2012,13 @@ async function createBanker(caller, input) {
     await setDoc(doc(db, "users", credential.user.uid), bankerProfile);
   } catch (error) {
     if (secondaryAuth?.currentUser) {
-      try { await deleteUser(secondaryAuth.currentUser); } catch { /* cleanup best-effort */ }
+      try {
+        await deleteUser(secondaryAuth.currentUser);
+      } catch (cleanupError) {
+        throw new Error(
+          `${error.message} The new Firebase Auth account could not be removed: ${cleanupError.message}`,
+        );
+      }
     }
     if (error.code === "auth/email-already-in-use") {
       throw new Error("An account with this email already exists.");
@@ -1929,72 +2039,124 @@ async function updateBanker(caller, input) {
   }
   const existing = snapshot.data();
   const updates = {};
-  // The admin may reassign the banker to any active employee — or clear the
-  // assignment, which immediately cuts the banker's client access (the read
-  // rules require assignedEmployeeId to match the client's assignedTo).
-  if (input.assignedEmployeeId !== undefined) {
-    if (input.assignedEmployeeId) {
-      const assigned = await resolveAssignedEmployee(input.assignedEmployeeId);
-      updates.assignedEmployeeId = assigned.uid;
-      updates.assignedEmployeeName = assigned.name;
-    } else {
-      updates.assignedEmployeeId = "";
-      updates.assignedEmployeeName = "";
-    }
+  const assignmentProvided =
+    input.assignedEmployeeIds !== undefined ||
+    input.assignedEmployeeId !== undefined;
+  if (assignmentProvided) {
+    const assignedEmployees = await resolveAssignedEmployees(
+      requestedBankerEmployeeIds(input),
+    );
+    updates.assignedEmployeeIds = assignedEmployees.map((employee) => employee.uid);
+    updates.assignedEmployeeNames = assignedEmployees.map((employee) => employee.name);
+    updates.assignedEmployeeId = updates.assignedEmployeeIds[0] || "";
+    updates.assignedEmployeeName = updates.assignedEmployeeNames[0] || "";
   }
   const status = input.status !== undefined
     ? String(input.status).trim().toLowerCase()
     : undefined;
   if (status !== undefined) {
     if (!["active", "inactive"].includes(status)) throw new Error("Invalid account status.");
-    if (status === "active" && !(updates.assignedEmployeeId ?? existing.assignedEmployeeId)) {
-      throw new Error("An active banker must be assigned to an employee first.");
-    }
     updates.status = status;
   }
-  if (input.name !== undefined || input.phone !== undefined || input.email !== undefined) {
+  const nextAssignedEmployeeIds =
+    updates.assignedEmployeeIds ?? bankerAssignedEmployeeIds(existing);
+  const nextStatus = status ?? existing.status;
+  if (nextStatus === "active" && nextAssignedEmployeeIds.length === 0) {
+    throw new Error("An active banker must be assigned to at least one employee.");
+  }
+  if (
+    nextStatus === "active" &&
+    status === "active" &&
+    !assignmentProvided
+  ) {
+    await resolveAssignedEmployees(nextAssignedEmployeeIds);
+  }
+  if (input.name !== undefined || input.phone !== undefined) {
     const fields = bankerInput({
       name: input.name ?? existing.name,
       phone: input.phone ?? existing.phone,
-      email: input.email ?? existing.email,
+      email: existing.email,
     });
     updates.name = fields.name;
     updates.phone = fields.phone;
-    updates.email = fields.email;
   }
   updates.updatedAt = serverTimestamp();
   await updateDoc(doc(db, "users", input.uid), updates);
   clearCaches();
-  return { banker: { uid: input.uid, ...existing, ...updates, updatedAt: null } };
+  const updatedProfile = { ...existing, ...updates, updatedAt: null };
+  const assignedEmployeeIds = bankerAssignedEmployeeIds(updatedProfile);
+  const assignedEmployeeNames = bankerAssignedEmployeeNames(
+    updatedProfile,
+    assignedEmployeeIds,
+  );
+  return {
+    banker: {
+      uid: input.uid,
+      ...updatedProfile,
+      assignedEmployeeIds,
+      assignedEmployeeNames,
+      assignedEmployeeId: assignedEmployeeIds[0] || "",
+      assignedEmployeeName: assignedEmployeeNames[0] || "",
+    },
+  };
 }
 
 // Password reset re-uses the same email-link flow employees get: no client can
 // ever set another account's password directly through Firestore.
 async function resetBankerPassword(caller, input) {
   assertAdminBankerManager(caller);
-  if (!input.email) throw new Error("Banker email is required to send a password reset.");
   const snapshot = await getDoc(doc(db, "users", input.uid || ""));
   if (!snapshot.exists() || normalizeRole(snapshot.data().role) !== "banker") {
     throw new Error("Banker not found.");
   }
-  await sendPasswordResetEmail(auth, input.email, passwordResetSettings);
+  await sendPasswordResetEmail(auth, snapshot.data().email, passwordResetSettings);
   return { sent: true };
 }
 
-// The banker's own read scope. Everything the restricted dashboard shows is
-// derived here, from one employee-bound query — never from a list the banker
-// could widen.
+// The banker's read scope is limited to clients the banker created for their
+// assigned employees, plus payments linked to those clients. Firestore rules
+// independently enforce both ownership and assignment for direct requests.
 async function getBankerScope(profile) {
   if (profile.role !== "banker") throw new Error("Banker scope is unavailable for this account.");
-  const employeeUid = String(profile.assignedEmployeeId || "");
-  if (!employeeUid) {
-    return { clients: [], payments: [], assignedEmployeeName: "" };
+  const assignedEmployeeIds = bankerAssignedEmployeeIds(profile);
+  const assignedEmployeeNames = bankerAssignedEmployeeNames(
+    profile,
+    assignedEmployeeIds,
+  );
+  const assignedEmployees = assignedEmployeeIds.map((uid, index) => ({
+    uid,
+    name: assignedEmployeeNames[index] || "Assigned employee",
+  }));
+  if (assignedEmployees.length === 0) {
+    return {
+      clients: [],
+      payments: [],
+      assignedEmployees,
+      assignedEmployeeIds,
+      assignedEmployeeNames,
+      assignedEmployeeName: "",
+    };
   }
-  const [clientSnapshots, employeeSnapshot] = await Promise.all([
-    getDocs(query(collection(db, "clients"), where("assignedTo", "==", employeeUid))),
-    getDoc(doc(db, "users", employeeUid)),
-  ]);
-  const clients = clientSnapshots.docs
+  const employeeNameByUid = new Map(
+    assignedEmployees.map((employee) => [employee.uid, employee.name]),
+  );
+  const clientSnapshots = await Promise.all(
+    assignedEmployees.map((employee) =>
+      getDocs(
+        query(
+          collection(db, "clients"),
+          where("createdBy", "==", profile.uid),
+          where("assignedTo", "==", employee.uid),
+        ),
+      ),
+    ),
+  );
+  const clientRecords = new Map(
+    clientSnapshots.flatMap((snapshot) =>
+      snapshot.docs.map((record) => [record.id, record]),
+    ),
+  );
+  const clients = [...clientRecords.values()]
     .filter((record) => !record.data().archivedAt)
     .map((record) => {
       const data = record.data();
@@ -2003,7 +2165,8 @@ async function getBankerScope(profile) {
       return {
         id: record.id,
         ...data,
-        owner: employeeSnapshot.exists() ? employeeSnapshot.data().name : data.owner || "Unassigned",
+        owner:
+          employeeNameByUid.get(data.assignedTo) || data.owner || "Unassigned",
         amount,
         received,
         remaining: Math.max(amount - received, 0),
@@ -2025,7 +2188,10 @@ async function getBankerScope(profile) {
   return {
     clients,
     payments,
-    assignedEmployeeName: employeeSnapshot.exists() ? employeeSnapshot.data().name : "",
+    assignedEmployees,
+    assignedEmployeeIds,
+    assignedEmployeeNames,
+    assignedEmployeeName: assignedEmployees[0]?.name || "",
   };
 }
 
@@ -2035,6 +2201,15 @@ async function dispatchBanker(profile, path, method, input) {
   }
   if (method === "GET" && path === "banker-scope") {
     return getBankerScope(profile);
+  }
+  if (method === "PATCH" && path === "banker-clients") {
+    if (profile.role !== "banker") {
+      throw new Error("Only a Banker can manage their own client records.");
+    }
+    return updateClient(profile, input);
+  }
+  if (method === "POST" && path === "banker-clients") {
+    return createBankerClient(profile, input);
   }
   if (method === "POST" && path === "bankers") {
     return createBanker(profile, input);

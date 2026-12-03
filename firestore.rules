@@ -28,10 +28,9 @@ service cloud.firestore {
     }
 
     // ── Banker scope (Admin-staffed restricted sub-accounts) ──
-    // A banker reads only the clients assigned to the employee its
-    // assignedEmployeeId points at. The check is field-to-field inside one
-    // document get, so a banker cannot widen it by guessing ids, changing URLs,
-    // or issuing hand-crafted queries — the query shape itself must match.
+    // A banker reads only its own created clients, and only while they remain
+    // assigned to one of the employees linked to its account. Payments are
+    // scoped through those client records.
     function isBanker() {
       return myProfile().role == 'banker';
     }
@@ -41,28 +40,35 @@ service cloud.firestore {
       return value is string ? value : '';
     }
 
+    function bankerAssignedEmployeeIds() {
+      let savedIds = myProfile().get('assignedEmployeeIds', []);
+      let legacyId = bankerAssignedEmployeeUid();
+      return savedIds is list && savedIds.size() > 0
+        ? savedIds
+        : (legacyId != '' ? [legacyId] : []);
+    }
+
+    function bankerHasAssignments() {
+      return isBanker()
+        && myProfile().status == 'active'
+        && bankerAssignedEmployeeIds().size() > 0;
+    }
+
     function bankerCanReadClient(client) {
       return isBanker()
         && myProfile().status == 'active'
-        && bankerAssignedEmployeeUid() != ''
-        && client.get('assignedTo', null) == bankerAssignedEmployeeUid();
+        && client.createdBy == request.auth.uid
+        && client.assignedTo is string
+        && bankerAssignedEmployeeIds().hasAny([client.assignedTo]);
     }
 
-    function isBankerClientListQuery() {
-      let assignedToFilter = request.query.get('assignedTo', null);
+    function bankerCanCreateForAssignedEmployee(employeeUid) {
       return isBanker()
         && myProfile().status == 'active'
-        && assignedToFilter is map
-        && assignedToFilter.get('operator', null) == '=='
-        && assignedToFilter.get('value', null) == bankerAssignedEmployeeUid();
-    }
-
-    function isBankerPaymentListQuery() {
-      let clientFilter = request.query.get('clientId', null);
-      return isBanker()
-        && myProfile().status == 'active'
-        && clientFilter is map
-        && clientFilter.get('operator', null) == 'in';
+        && employeeUid is string
+        && bankerAssignedEmployeeIds().hasAny([employeeUid])
+        && activeUser(employeeUid)
+        && get(/databases/$(database)/documents/users/$(employeeUid)).data.role in teamRoles();
     }
 
     function roleRank(role) {
@@ -193,7 +199,8 @@ service cloud.firestore {
     function canReadUser(uid, data) {
       return signedIn()
         && (uid == request.auth.uid
-          || (hasActiveRole()
+          || (myProfile().role != 'banker'
+            && hasActiveRole()
             && (myProfile().role == 'admin'
               || (roleRank(data.role) > roleRank(myProfile().role)
                 && (data.role in teamRoles() || isManagedByCaller(data))))));
@@ -275,7 +282,8 @@ service cloud.firestore {
 
     function canSeeEmployee(uid) {
       return uid == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(uid))
+        || (roleRank(myProfile().role) >= 0
+          && exists(/databases/$(database)/documents/users/$(uid))
           && roleRank(get(/databases/$(database)/documents/users/$(uid)).data.role) > roleRank(myProfile().role)
           && (get(/databases/$(database)/documents/users/$(uid)).data.role in teamRoles()
             || isManagedByCaller(get(/databases/$(database)/documents/users/$(uid)).data)));
@@ -390,6 +398,27 @@ service cloud.firestore {
         && (!data.keys().hasAny(['assignedByName']) || data.assignedByName is string);
     }
 
+    function canCreateBankerClient(data) {
+      return bankerCanCreateForAssignedEmployee(data.assignedTo)
+        && data.createdBy == request.auth.uid
+        && data.assignedBy == request.auth.uid
+        && data.assignedByUid == request.auth.uid
+        && data.assignedByRole == 'banker'
+        && data.name is string
+        && data.provider is string
+        && data.status in ['New', 'Pending', 'In Progress', 'Completed', 'Cancelled']
+        && data.cell is string
+        && data.cell.matches('^[0-9]{11}$')
+        && data.cnic is string
+        && data.cnic.matches('^[0-9]{13}$')
+        && data.totalAmount is number
+        && data.totalReceived is number
+        && data.totalAmount >= 0
+        && data.totalReceived == 0
+        && (!data.keys().hasAny(['usedFor']) || data.usedFor is string)
+        && (!data.keys().hasAny(['assignedByName']) || data.assignedByName is string);
+    }
+
     function isClientCreator(data) {
       return data.assignedBy == request.auth.uid || data.createdBy == request.auth.uid;
     }
@@ -421,10 +450,12 @@ service cloud.firestore {
     // not each spend another document access. The assignee still costs one
     // exists() plus the role get().
     function canManageClientRecordWithProfile(data, profile) {
-      // Edit/delete only for Admin and the person who gave the client
-      // (creator/assigner). Team managers may not edit or delete a client that
-      // was handed to someone else.
-      return profile.role == 'admin' || isClientCreator(data);
+      // Bankers may manage only their own clients while still assigned to the
+      // client's employee; other roles retain the existing creator check.
+      return profile.role == 'admin'
+        || (profile.role == 'banker'
+          ? bankerCanReadClient(data)
+          : isClientCreator(data));
     }
 
     function canUpdateClientStatus(oldData, newData) {
@@ -549,8 +580,19 @@ service cloud.firestore {
       return hasActiveRole()
         && exists(clientPath)
         && (myProfile().role == 'admin'
-          || get(clientPath).data.assignedBy == request.auth.uid
-          || get(clientPath).data.createdBy == request.auth.uid);
+          || (!isBanker()
+            && (get(clientPath).data.assignedBy == request.auth.uid
+              || get(clientPath).data.createdBy == request.auth.uid)));
+    }
+
+    function bankerCanDeleteClientCascade(clientId) {
+      let clientPath = /databases/$(database)/documents/clients/$(clientId);
+      return clientId is string
+        && hasActiveRole()
+        && isBanker()
+        && exists(clientPath)
+        && bankerCanReadClient(get(clientPath).data)
+        && !existsAfter(clientPath);
     }
 
     match /system/bootstrap {
@@ -584,6 +626,25 @@ service cloud.firestore {
         && hasPermission('manage_employees');
     }
 
+    function bankerAssignedEmployeeIdsFor(profile) {
+      let savedIds = profile.get('assignedEmployeeIds', []);
+      let legacyId = profile.get('assignedEmployeeId', '');
+      return savedIds is list && savedIds.size() > 0
+        ? savedIds
+        : (legacyId is string && legacyId != '' ? [legacyId] : []);
+    }
+
+    function bankerHasValidPrimaryAssignment(profile) {
+      let employeeIds = bankerAssignedEmployeeIdsFor(profile);
+      let employeeUid = profile.get('assignedEmployeeId', '');
+      return employeeIds.size() == 0
+        ? employeeUid == ''
+        : employeeUid is string
+          && employeeUid == employeeIds[0]
+          && activeUser(employeeUid)
+          && get(/databases/$(database)/documents/users/$(employeeUid)).data.role in teamRoles();
+    }
+
     function canCreateBanker(data) {
       return canManageBanker(data)
         && data.role == 'banker'
@@ -591,8 +652,13 @@ service cloud.firestore {
         && data.createdBy == request.auth.uid
         && data.permissions is list
         && data.permissions.size() == 0
+        && data.assignedEmployeeIds is list
+        && data.assignedEmployeeNames is list
+        && data.assignedEmployeeNames.size() == data.assignedEmployeeIds.size()
         && data.assignedEmployeeId is string
-        && (data.status == 'inactive' || data.assignedEmployeeId != '');
+        && data.assignedEmployeeName is string
+        && bankerHasValidPrimaryAssignment(data)
+        && (data.status != 'active' || data.assignedEmployeeIds.size() > 0);
     }
 
     function canUpdateBanker(uid, oldData, newData) {
@@ -600,29 +666,31 @@ service cloud.firestore {
         && oldData.role == 'banker'
         && uid != request.auth.uid
         && newData.diff(oldData).affectedKeys().hasOnly([
-          'name', 'phone', 'email', 'assignedEmployeeId',
-          'assignedEmployeeName', 'status', 'updatedAt'
+          'name', 'phone', 'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedEmployeeIds', 'assignedEmployeeNames', 'status', 'updatedAt'
         ])
         && (!newData.diff(oldData).affectedKeys().hasAny(['status'])
           || newData.status in ['active', 'inactive'])
-        && (!newData.diff(oldData).affectedKeys().hasAny(['assignedEmployeeId'])
-          || (newData.assignedEmployeeId is string
-            && (newData.assignedEmployeeId == ''
-              || (activeUser(newData.assignedEmployeeId)
-                && get(/databases/$(database)/documents/users/$(newData.assignedEmployeeId)).data.role in teamRoles()))))
-        && (!newData.diff(oldData).affectedKeys().hasAny(['status'])
-          || newData.status != 'active'
-          || (newData.get('assignedEmployeeId', oldData.assignedEmployeeId) != ''));
+        && (!newData.diff(oldData).affectedKeys().hasAny([
+          'assignedEmployeeId', 'assignedEmployeeName',
+          'assignedEmployeeIds', 'assignedEmployeeNames'
+        ])
+          || (newData.assignedEmployeeIds is list
+            && newData.assignedEmployeeNames is list
+            && newData.assignedEmployeeNames.size() == newData.assignedEmployeeIds.size()
+            && newData.assignedEmployeeId is string
+            && newData.assignedEmployeeName is string
+            && bankerHasValidPrimaryAssignment(newData)))
+        && (newData.get('status', oldData.status) != 'active'
+          || (bankerAssignedEmployeeIdsFor(newData).size() > 0
+            && bankerHasValidPrimaryAssignment(newData)));
     }
 
-    function isBankerListQuery() {
-      let roleFilter = request.query.get('role', null);
+    function canListBankers(data) {
       return myProfile().role == 'admin'
-        && myProfile().status == 'active'
+        && hasActiveRole()
         && hasPermission('manage_employees')
-        && roleFilter is map
-        && roleFilter.get('operator', null) == '=='
-        && roleFilter.get('value', null) == 'banker';
+        && data.role == 'banker';
     }
 
     match /users/{uid} {
@@ -637,7 +705,7 @@ service cloud.firestore {
       allow list: if canListTeam(uid, resource.data)
         || canListEmployees(uid, resource.data)
         || canListManagedChain(uid, resource.data)
-        || (isBankerListQuery() && resource.data.role == 'banker');
+        || canListBankers(resource.data);
       allow create: if request.resource.data.uid == uid
         && (isBootstrapAdmin(request.resource.data)
           || canCreateEmployee(request.resource.data)
@@ -668,12 +736,12 @@ service cloud.firestore {
       // write; the get is only the transaction's read-before-write step.
       allow get, list: if canAccessClient(resource.data)
         || bankerCanReadClient(resource.data)
-        || (isBankerClientListQuery() && bankerCanReadClient(resource.data))
         || (resource == null
           && request.method == 'get'
           && hasActiveRole()
           && hasPermission('manage_assignments'));
-      allow create: if canCreateClient(request.resource.data);
+      allow create: if canCreateClient(request.resource.data)
+        || canCreateBankerClient(request.resource.data);
       // Order matters: Firestore evaluates the branches left to right and stops at
       // the first true one, and each branch spends from the same 10-document
       // access budget. canUpdateClientPayment is put before the full-edit branch
@@ -691,7 +759,8 @@ service cloud.firestore {
         || ((let profile = myProfile();
           profile.status == 'active'
             && canManageClientRecordWithProfile(resource.data, profile)
-            && (hasPermissionWithProfile('manage_clients', profile)
+          && (profile.role == 'banker'
+            || hasPermissionWithProfile('manage_clients', profile)
               || hasPermissionWithProfile('manage_assignments', profile)))
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'date', 'name', 'provider', 'cell', 'cnic', 'pin', 'password',
@@ -712,15 +781,12 @@ service cloud.firestore {
     match /payments/{paymentId} {
       allow get, list: if hasActiveRole()
         && (myProfile().role == 'admin'
-          // Banker payment scope (§6): the payment's client must itself be
-          // within the banker's assigned-employee scope — the same field-to-field
-          // check the client read uses, so no other employee's payment data is
-          // reachable through any query shape.
+          // Banker payment scope: the linked client must have been created by
+          // this banker and still be assigned to one of its linked employees.
           || (isBanker()
             && resource.data.clientId is string
             && exists(/databases/$(database)/documents/clients/$(resource.data.clientId))
-            && bankerCanReadClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data)
-            && isBankerPaymentListQuery())
+            && bankerCanReadClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data))
           || (resource.data.clientId is string
             && exists(/databases/$(database)/documents/clients/$(resource.data.clientId))
             && canAccessClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data)));
@@ -737,11 +803,13 @@ service cloud.firestore {
         && request.resource.data.usedFor.size() > 0
         && request.resource.data.usedFor.size() <= 200
         && request.resource.data.updatedAt is timestamp;
-      // Deletion stays with the recorder or the Admin; the client-side totals
-      // are adjusted in the same transaction, so no orphan balance is left.
+      // A Banker can remove linked payments only in the same batch that deletes
+      // their in-scope client; standalone payment deletion remains restricted.
       allow delete: if hasActiveRole()
-        && (myProfile().role == 'admin' || resource.data.recordedBy == request.auth.uid)
-        && canDeleteLinkedRecord(resource.data.clientId);
+        && (((myProfile().role == 'admin'
+              || resource.data.recordedBy == request.auth.uid)
+            && canDeleteLinkedRecord(resource.data.clientId))
+          || bankerCanDeleteClientCascade(resource.data.clientId));
     }
 
     match /services/{serviceId} {
@@ -752,6 +820,9 @@ service cloud.firestore {
           || (resource.data.createdBy is string && canSeeEmployee(resource.data.createdBy))
           || (resource.data.assignedTo is string && canSeeEmployee(resource.data.assignedTo))
           || (resource.data.clientId is string
+            && exists(/databases/$(database)/documents/clients/$(resource.data.clientId))
+            && bankerCanReadClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data))
+          || (resource.data.clientId is string
             && canAccessClient(get(/databases/$(database)/documents/clients/$(resource.data.clientId)).data)));
       allow create: if hasActiveRole()
         && hasPermission('manage_clients')
@@ -759,7 +830,8 @@ service cloud.firestore {
         && request.resource.data.assignedTo == request.auth.uid;
       allow update: if false;
       allow delete: if resource.data.clientId is string
-        && canDeleteLinkedRecord(resource.data.clientId);
+        && (canDeleteLinkedRecord(resource.data.clientId)
+          || bankerCanDeleteClientCascade(resource.data.clientId));
     }
 
     // One document per client identity (CNIC / email / name+provider), written in
@@ -773,10 +845,12 @@ service cloud.firestore {
     // may create a client. No data on the lock is sensitive — it only maps an
     // identity hash to a client id.
     match /clientIdentityLocks/{lockId} {
-      allow get: if hasActiveRole() && hasPermission('manage_assignments');
+      allow get: if hasActiveRole()
+        && (hasPermission('manage_assignments') || bankerHasAssignments());
       allow list: if false;
       allow create: if hasActiveRole()
-        && hasPermission('manage_assignments')
+        && (hasPermission('manage_assignments')
+          || bankerHasAssignments())
         && request.resource.data.createdBy == request.auth.uid;
       allow update, delete: if false;
     }
