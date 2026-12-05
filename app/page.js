@@ -633,11 +633,11 @@ export function CrmWorkspace({ initialSession }) {
   const [paymentEditForm, setPaymentEditForm] = useState({ id: "", clientId: "", amount: "", date: "", usedFor: "" });
   const [serviceForm, setServiceForm] = useState({ name: "", category: "" });
   const [employeeEditForm, setEmployeeEditForm] = useState({ uid: "", name: "", email: "", phone: "", role: "" });
+  const [passwordResetForm, setPasswordResetForm] = useState({ uid: "", password: "", confirmPassword: "" });
   // Active bankers require at least one employee assignment.
   const [bankerForm, setBankerForm] = useState({ name: "", phone: "", email: "", password: "", assignedEmployeeIds: [], status: "active" });
   const [bankerEditForm, setBankerEditForm] = useState({ uid: "", name: "", phone: "", email: "", assignedEmployeeIds: [], status: "active" });
   const [newEmployeeRole, setNewEmployeeRole] = useState("");
-  const [passwordResetForm, setPasswordResetForm] = useState({ uid: "", password: "", confirmPassword: "" });
   // Every role a caller outranks, mirroring roleOrder in app/lib/roles.js:
   // Admin staffs the whole tree, Social Media and Sub Admin create the roles
   // beneath them, and a Senior Technical creates JN Technical accounts.

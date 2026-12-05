@@ -294,3 +294,85 @@
 [debug] [2026-12-01T07:38:55.703Z] <<< [apiv2][status] GET https://firebase-public.firebaseio.com/cli.json 200
 [debug] [2026-12-01T07:38:55.704Z] <<< [apiv2][body] GET https://firebase-public.firebaseio.com/cli.json {"cloudBuildErrorAfter":1594252800000,"cloudBuildWarnAfter":1590019200000,"defaultNode10After":1594252800000,"minVersion":"3.0.5","node8DeploysDisabledAfter":1613390400000,"node8RuntimeDisabledAfter":1615809600000,"node8WarnAfter":1600128000000}
 [debug] [2026-12-01T07:38:56.005Z] <<< [apiv2][status] POST https://auth.firebase.tools/attest 200
+[debug] [2026-12-05T11:34:34.405Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T11:34:34.411Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js projects:list
+[debug] [2026-12-05T11:34:34.412Z] CLI Version:   15.33.0
+[debug] [2026-12-05T11:34:34.412Z] Platform:      win32
+[debug] [2026-12-05T11:34:34.412Z] Node Version:  v22.19.0
+[debug] [2026-12-05T11:34:34.413Z] Detected Agent: unknown
+[debug] [2026-12-05T11:34:34.414Z] Time:          Sat Dec 05 2026 16:34:34 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-12-05T11:34:34.414Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T11:34:34.433Z] >>> [apiv2][query] GET https://firebase-public.firebaseio.com/cli.json [none]
+[debug] [2026-12-05T11:34:34.837Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2026-12-05T11:34:34.874Z] Error: Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started for more information.
+    at GoogleAuth.getApplicationDefaultAsync (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:287:15)
+    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async GoogleAuth._GoogleAuth_determineClient (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:834:32)
+    at async GoogleAuth.getClient (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:698:20)
+    at async GoogleAuth.getAccessToken (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:722:24)
+    at async autoAuth (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\requireAuth.js:38:19)
+    at async Object.requireAuth [as fn] (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\requireAuth.js:100:20)
+    at async C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\command.js:278:17
+[error] 
+[error] Error: Failed to authenticate, have you run firebase login?
+[debug] [2026-12-05T11:34:42.030Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T11:34:42.035Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js login
+[debug] [2026-12-05T11:34:42.035Z] CLI Version:   15.33.0
+[debug] [2026-12-05T11:34:42.036Z] Platform:      win32
+[debug] [2026-12-05T11:34:42.036Z] Node Version:  v22.19.0
+[debug] [2026-12-05T11:34:42.036Z] Detected Agent: unknown
+[debug] [2026-12-05T11:34:42.037Z] Time:          Sat Dec 05 2026 16:34:42 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-12-05T11:34:42.038Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T11:34:42.053Z] >>> [apiv2][query] GET https://firebase-public.firebaseio.com/cli.json [none]
+[debug] [2026-12-05T11:34:42.428Z] >>> [apiv2][query] POST https://auth.firebase.tools/attest [none]
+[debug] [2026-12-05T11:34:42.429Z] >>> [apiv2][body] POST https://auth.firebase.tools/attest {"session_id":"37ca9ce9-4d4e-4206-80d5-aada582f66f9"}
+[debug] [2026-12-05T11:34:43.098Z] <<< [apiv2][status] GET https://firebase-public.firebaseio.com/cli.json 200
+[debug] [2026-12-05T11:34:43.098Z] <<< [apiv2][body] GET https://firebase-public.firebaseio.com/cli.json {"cloudBuildErrorAfter":1594252800000,"cloudBuildWarnAfter":1590019200000,"defaultNode10After":1594252800000,"minVersion":"3.0.5","node8DeploysDisabledAfter":1613390400000,"node8RuntimeDisabledAfter":1615809600000,"node8WarnAfter":1600128000000}
+[debug] [2026-12-05T11:34:43.353Z] <<< [apiv2][status] POST https://auth.firebase.tools/attest 200
+[debug] [2026-12-05T11:34:52.984Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T11:34:52.990Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js login --no-localhost
+[debug] [2026-12-05T11:34:52.990Z] CLI Version:   15.33.0
+[debug] [2026-12-05T11:34:52.990Z] Platform:      win32
+[debug] [2026-12-05T11:34:52.990Z] Node Version:  v22.19.0
+[debug] [2026-12-05T11:34:52.991Z] Detected Agent: unknown
+[debug] [2026-12-05T11:34:52.991Z] Time:          Sat Dec 05 2026 16:34:52 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-12-05T11:34:52.991Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T11:34:53.286Z] >>> [apiv2][query] POST https://auth.firebase.tools/attest [none]
+[debug] [2026-12-05T11:34:53.287Z] >>> [apiv2][body] POST https://auth.firebase.tools/attest {"session_id":"44d068d7-a65a-402f-a67b-1c89609a87a0"}
+[debug] [2026-12-05T11:34:54.098Z] <<< [apiv2][status] POST https://auth.firebase.tools/attest 200
+[debug] [2026-12-05T11:35:32.787Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T11:35:32.792Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js projects:list
+[debug] [2026-12-05T11:35:32.793Z] CLI Version:   15.33.0
+[debug] [2026-12-05T11:35:32.793Z] Platform:      win32
+[debug] [2026-12-05T11:35:32.793Z] Node Version:  v22.19.0
+[debug] [2026-12-05T11:35:32.793Z] Detected Agent: unknown
+[debug] [2026-12-05T11:35:32.794Z] Time:          Sat Dec 05 2026 16:35:32 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-12-05T11:35:32.794Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T11:35:33.072Z] > command requires scopes: ["email","openid","https://www.googleapis.com/auth/cloudplatformprojects.readonly","https://www.googleapis.com/auth/firebase","https://www.googleapis.com/auth/cloud-platform"]
+[debug] [2026-12-05T11:35:33.103Z] Error: Could not load the default credentials. Browse to https://cloud.google.com/docs/authentication/getting-started for more information.
+    at GoogleAuth.getApplicationDefaultAsync (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:287:15)
+    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)
+    at async GoogleAuth._GoogleAuth_determineClient (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:834:32)
+    at async GoogleAuth.getClient (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:698:20)
+    at async GoogleAuth.getAccessToken (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\node_modules\google-auth-library\build\src\auth\googleauth.js:722:24)
+    at async autoAuth (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\requireAuth.js:38:19)
+    at async Object.requireAuth [as fn] (C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\requireAuth.js:100:20)
+    at async C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\command.js:278:17
+[error] 
+[error] Error: Failed to authenticate, have you run firebase login?
+[debug] [2026-12-05T11:45:17.940Z] ----------------------------------------------------------------------
+[debug] [2026-12-05T11:45:17.946Z] Command:       C:\Program Files\nodejs\node.exe C:\Users\TECHNOSELLERS\AppData\Roaming\npm\node_modules\firebase-tools\lib\bin\firebase.js login --no-localhost
+[debug] [2026-12-05T11:45:17.947Z] CLI Version:   15.33.0
+[debug] [2026-12-05T11:45:17.947Z] Platform:      win32
+[debug] [2026-12-05T11:45:17.947Z] Node Version:  v22.19.0
+[debug] [2026-12-05T11:45:17.947Z] Detected Agent: unknown
+[debug] [2026-12-05T11:45:17.948Z] Time:          Sat Dec 05 2026 16:45:17 GMT+0500 (Pakistan Standard Time)
+[debug] [2026-12-05T11:45:17.948Z] ----------------------------------------------------------------------
+[debug] 
+[debug] [2026-12-05T11:45:18.250Z] >>> [apiv2][query] POST https://auth.firebase.tools/attest [none]
+[debug] [2026-12-05T11:45:18.250Z] >>> [apiv2][body] POST https://auth.firebase.tools/attest {"session_id":"15ec8be6-a997-4a69-8d0e-b37cb1dd19cd"}
+[debug] [2026-12-05T11:45:19.074Z] <<< [apiv2][status] POST https://auth.firebase.tools/attest 200

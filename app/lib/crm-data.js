@@ -895,13 +895,12 @@ async function updateEmployee(caller, input) {
     }
     updates.permissions = [...new Set(input.permissions)];
   }
-  if (input.password !== undefined && input.password !== null && input.password !== "") {
+  if (input.action === "reset-password") {
     if (caller.role !== "admin") {
-      throw new Error("Only Admin can set a new employee password.");
+      throw new Error("Only Admin can send an employee password reset link.");
     }
-    const password = String(input.password);
-    if (password.length < 8) {
-      throw new Error("The new password must be at least 8 characters.");
+    if (!target.email) {
+      throw new Error("This employee does not have a login email address.");
     }
     // The credential lives in Firebase Auth, not Firestore. The client SDK
     // cannot set another user's password, so the Admin sends the employee a
@@ -911,9 +910,10 @@ async function updateEmployee(caller, input) {
       getApps().find((existing) => existing.name === employeeAuthAppName) ||
       initializeApp(app.options, employeeAuthAppName);
     await sendPasswordResetEmail(getAuth(employeeApp), target.email, passwordResetSettings);
-    // Audit marker only — never the password itself.
     updates.passwordResetAt = serverTimestamp();
     updates.passwordResetBy = caller.uid;
+  } else if (input.password !== undefined && input.password !== null && input.password !== "") {
+    throw new Error("Only Admin can set a new employee password.");
   }
   await updateDoc(doc(db, "users", uid), updates);
   const { passwordResetAt: _a, passwordResetBy: _b, ...safeUpdates } = updates;
