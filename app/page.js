@@ -1350,6 +1350,9 @@ export function CrmWorkspace({ initialSession }) {
       setClientRecords((current) => current.map((record) => record.id === client.id ? { ...record, status } : record));
       await loadSection(firebaseUser, "Clients");
     } catch (error) {
+      if (status === "Completed") {
+        await loadSection(firebaseUser, "Clients", { force: true });
+      }
       setDataError(`Could not update work status: ${error.message}`);
     }
   };

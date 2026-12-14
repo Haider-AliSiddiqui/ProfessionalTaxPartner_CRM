@@ -21,7 +21,7 @@ import {
   writeBatch,
 } from "firebase/firestore";
 import { getApps, initializeApp } from "firebase/app";
-import { getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
+import { deleteObject, getDownloadURL, getStorage, ref, uploadBytes } from "firebase/storage";
 import { app, auth, db, passwordResetSettings, storage } from "./firebase.js";
 import { registerSessionReset } from "./session-cache.js";
 import {
@@ -198,6 +198,36 @@ async function uploadClientDocument({ clientId, file, name, type, dataUrl }) {
   }
   const url = await getDownloadURL(objectRef);
   return { name: String(name || fileName), type: contentType, url, path: objectRef.fullPath || objectPath };
+}
+
+async function deleteClientStorageDocuments(clientId, client) {
+  const objectPrefix = `clients/${clientId}/`;
+  const candidates = [
+    ...(Array.isArray(client.documents) ? client.documents : []),
+    { url: client.document },
+  ];
+  const objects = new Map();
+
+  for (const document of candidates) {
+    if (!document || typeof document !== "object") continue;
+    const path = typeof document.path === "string" ? document.path.trim() : "";
+    const url = typeof document.url === "string" ? document.url.trim() : "";
+    if (!path && (!url || url.startsWith("data:"))) continue;
+
+    const objectRef = ref(storage, path || url);
+    if (!objectRef.fullPath.startsWith(objectPrefix)) {
+      throw new Error("A client document points outside its own Storage folder.");
+    }
+    objects.set(objectRef.fullPath, objectRef);
+  }
+
+  for (const objectRef of objects.values()) {
+    try {
+      await deleteObject(objectRef);
+    } catch (error) {
+      if (error?.code !== "storage/object-not-found") throw error;
+    }
+  }
 }
 
 function dataUrlToBlob(dataUrl) {
@@ -1395,7 +1425,56 @@ async function updateClient(caller, input) {
         updatedAt: serverTimestamp(),
       });
     });
-    return { clientId, status };
+    if (status === "Completed") {
+      patchCachedRecords(caller, ({ clients, payments }) => ({
+        clients: clients.map((record) =>
+          record.id === clientId ? { ...record, status } : record,
+        ),
+        payments,
+      }));
+
+      try {
+        await deleteClientStorageDocuments(clientId, client);
+      } catch (error) {
+        throw new Error(
+          `Work status was updated, but its documents could not be deleted: ${error.message}`,
+        );
+      }
+
+      patchCachedRecords(caller, ({ clients, payments }) => ({
+        clients: clients.map((record) =>
+          record.id === clientId
+            ? {
+                ...record,
+                document: "",
+                documentName: "",
+                documentType: "",
+                documents: [],
+              }
+            : record,
+        ),
+        payments,
+      }));
+
+      await runTransaction(db, async (transaction) => {
+        const currentSnapshot = await transaction.get(clientRef);
+        if (!currentSnapshot.exists() || currentSnapshot.data().archivedAt) {
+          throw new Error("Client not found.");
+        }
+        if (currentSnapshot.data().status !== "Completed") {
+          throw new Error("Client work status changed before document cleanup finished.");
+        }
+        transaction.update(clientRef, {
+          document: "",
+          documentName: "",
+          documentType: "",
+          documents: [],
+          updatedBy: caller.uid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+    return { clientId, status, documentsCleared: status === "Completed" };
   }
   if (!hasPermission(caller, "manage_assignments")) {
     throw new Error("Your account does not have permission to transfer clients.");
@@ -1714,7 +1793,13 @@ async function dispatch(profile, path, method, input) {
       const id = updated?.clientId || changed.clientId;
       if (!id) return null;
       return {
-        clients: clients.map((client) => (client.id === id ? mergeClientRecord(client, { ...changed, ...(input.action === "edit" ? input : {}) }) : client)),
+        clients: clients.map((client) => (client.id === id ? mergeClientRecord(client, {
+          ...changed,
+          ...(input.action === "edit" ? input : {}),
+          ...(updated.documentsCleared
+            ? { document: "", documentName: "", documentType: "", documents: [] }
+            : {}),
+        }) : client)),
         payments,
       };
     });

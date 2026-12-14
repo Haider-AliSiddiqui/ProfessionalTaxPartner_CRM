@@ -121,7 +121,12 @@ service firebase.storage {
 
       allow read: if canAccessClient();
       allow create: if canUploadClientDocument();
-      allow delete: if canAccessClient() && hasManageAssignments();
+      // The employee who marks their assigned work complete may remove its
+      // documents even when their role cannot otherwise manage assignments.
+      allow delete: if canAccessClient()
+        && (hasManageAssignments()
+          || (clientData().status == 'Completed'
+            && clientData().updatedBy == request.auth.uid));
       // Documents are immutable once uploaded: replacing one would silently
       // change what an existing client record points at.
       allow update: if false;

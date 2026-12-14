@@ -465,6 +465,22 @@ service cloud.firestore {
         && newData.updatedBy == request.auth.uid;
     }
 
+    function canClearCompletedClientDocuments(oldData, newData) {
+      return canAccessClient(oldData)
+        && oldData.status == 'Completed'
+        && newData.status == 'Completed'
+        && newData.diff(oldData).affectedKeys().hasOnly([
+          'document', 'documentName', 'documentType', 'documents',
+          'updatedBy', 'updatedAt'
+        ])
+        && newData.get('document', '') == ''
+        && newData.get('documentName', '') == ''
+        && newData.get('documentType', '') == ''
+        && newData.get('documents', []) is list
+        && newData.get('documents', []).size() == 0
+        && newData.updatedBy == request.auth.uid;
+    }
+
     function canUpdateClientAssignment(oldData, newData) {
       return canAccessClient(oldData)
         && hasPermission('manage_assignments')
@@ -752,6 +768,10 @@ service cloud.firestore {
       allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'status', 'updatedBy', 'updatedAt'
         ]) && canUpdateClientStatus(resource.data, request.resource.data)
+        || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'document', 'documentName', 'documentType', 'documents',
+          'updatedBy', 'updatedAt'
+        ]) && canClearCompletedClientDocuments(resource.data, request.resource.data)
         || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'assignedTo', 'assignedBy', 'assignedAt', 'assignmentHistory'
         ]) && canUpdateClientAssignment(resource.data, request.resource.data)
