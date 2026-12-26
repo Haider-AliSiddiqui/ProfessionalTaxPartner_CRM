@@ -609,6 +609,16 @@ export function CrmWorkspace({ initialSession }) {
   const [clientRecords, setClientRecords] = useState([]);
   const [employeeRecords, setEmployeeRecords] = useState([]);
   const [assignableEmployeeRecords, setAssignableEmployeeRecords] = useState([]);
+
+  // "Assigned by" dropdown: merge the role-scoped directory with the assignable
+  // list, deduplicated by uid. Empty selection means the signed-in employee.
+  const assignedByOptions = useMemo(() => {
+    const byUid = new Map();
+    for (const employee of [...employeeRecords, ...assignableEmployeeRecords]) {
+      if (!byUid.has(employee.uid)) byUid.set(employee.uid, employee);
+    }
+    return [...byUid.values()].filter((employee) => employee.status === "Active");
+  }, [employeeRecords, assignableEmployeeRecords]);
   // Banker directory, loaded only for an Admin holding manage_employees. Any
   // other role never requests this endpoint, and the data layer rejects it too.
   const [bankerRecords, setBankerRecords] = useState([]);
@@ -625,7 +635,7 @@ export function CrmWorkspace({ initialSession }) {
   const [paymentToDelete, setPaymentToDelete] = useState(null);
   const [savingAction, setSavingAction] = useState(null);
   const submitLock = useRef(false);
-  const [clientForm, setClientForm] = useState({ date: new Date().toISOString().slice(0, 10), workTime: new Date().toTimeString().slice(0, 5), name: "", provider: "", cell: "", cnic: "", pin: "", password: "", email: "", work: "", description: "", assignedTo: "", assignedShift: "", amount: "", received: "", usedFor: "" });
+  const [clientForm, setClientForm] = useState({ date: new Date().toISOString().slice(0, 10), workTime: new Date().toTimeString().slice(0, 5), name: "", provider: "", cell: "", cnic: "", pin: "", password: "", email: "", work: "", description: "", assignedTo: "", assignedBy: "", assignedShift: "", amount: "", received: "", usedFor: "" });
   const [clientDocuments, setClientDocuments] = useState([]);
   const [isSavingDocuments, setIsSavingDocuments] = useState(false);
   const [clientEditForm, setClientEditForm] = useState({ id: "", date: "", workTime: "", name: "", provider: "", cell: "", cnic: "", pin: "", password: "", email: "", work: "", description: "", totalAmount: "", totalReceived: "", usedFor: "" });
@@ -938,6 +948,10 @@ export function CrmWorkspace({ initialSession }) {
     try {
       const result = await requestApi("clients", "POST", {
         assignedTo: clientForm.assignedTo,
+        // "Assigned by": the employee the signed-in assigner picked on the
+        // form. Empty means "myself" — the legacy behaviour where the creator
+        // is also the assigner.
+        ...(clientForm.assignedBy ? { assignedBy: clientForm.assignedBy } : {}),
         ...(session.role === "social_media" ? { assignedShift: clientForm.assignedShift } : {}),
         date: clientForm.date,
         workTime: clientForm.workTime,
@@ -960,7 +974,7 @@ export function CrmWorkspace({ initialSession }) {
         usedFor: clientForm.usedFor.trim(),
         color: "mint",
       });
-      setClientForm({ date: new Date().toISOString().slice(0, 10), workTime: new Date().toTimeString().slice(0, 5), name: "", provider: "", cell: "", cnic: "", pin: "", password: "", email: "", work: "", description: "", assignedTo: "", assignedShift: "", amount: "", received: "", usedFor: "" });
+      setClientForm({ date: new Date().toISOString().slice(0, 10), workTime: new Date().toTimeString().slice(0, 5), name: "", provider: "", cell: "", cnic: "", pin: "", password: "", email: "", work: "", description: "", assignedTo: "", assignedBy: "", assignedShift: "", amount: "", received: "", usedFor: "" });
       setClientDocuments([]);
       setModal(null);
       setActiveNav("Clients");
@@ -1540,6 +1554,7 @@ export function CrmWorkspace({ initialSession }) {
                 <span className="document-file-name">{isSavingDocuments ? "Uploading files..." : clientDocuments.length ? `${clientDocuments.length} file${clientDocuments.length > 1 ? "s" : ""} selected` : "No file selected"}</span>
               </label>
               {clientDocuments.length > 0 && <ul className="document-selection-list">{clientDocuments.map((document, index) => <li key={`${document.name}-${index}`}><Icon name="file" size={13} /><span>{document.name}</span><button type="button" className="document-remove-button" onClick={() => removeClientDocument(index)} aria-label={`Remove ${document.name}`}>&times;</button></li>)}</ul>}
+              <label>Assigned by<select required value={clientForm.assignedBy} onChange={(event) => setClientForm({ ...clientForm, assignedBy: event.target.value })}><option value="">Myself ({session.name})</option>{assignedByOptions.map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name} · {employee.role}</option>)}</select></label>
               <label>Assigned employee<select required value={clientForm.assignedTo} onChange={(event) => setClientForm({ ...clientForm, assignedTo: event.target.value })}><option value="">Select employee</option><option value={session.uid}>{session.name} · Myself</option>{assignableEmployeeRecords.filter((employee) => employee.status === "Active" && assignableRoleOptions.some((allowedRole) => roleNames[allowedRole] === employee.role)).map((employee) => <option key={employee.uid} value={employee.uid}>{employee.name} · {employee.role}</option>)}</select></label>
               <label>Total amount<input required type="number" min="0" value={clientForm.amount} onChange={(event) => setClientForm({ ...clientForm, amount: event.target.value })} placeholder="100000" /></label>
               <label>Received amount<input type="number" min="0" value={clientForm.received} onChange={(event) => setClientForm({ ...clientForm, received: event.target.value })} placeholder="0" /></label>

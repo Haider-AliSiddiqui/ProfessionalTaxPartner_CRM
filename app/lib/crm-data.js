@@ -396,6 +396,28 @@ async function getTeamProfiles(profile) {
     );
 }
 
+async function getAssignerProfiles(profile) {
+  if (profile.role === "admin") {
+    const snapshot = await getDocs(
+      query(
+        collection(db, "users"),
+        where("role", "in", assertQueryValues("directory role filter", anyRoleFilter)),
+      ),
+    );
+    return snapshot.docs
+      .map((record) => ({ uid: record.id, ...record.data() }))
+      .filter((employee) => !employee.archivedAt && employee.status === "active");
+  }
+
+  // Assigned-by needs every active staff role, especially Social Media
+  // accounts. Assigned employee remains separately limited by assignment
+  // permissions and role rank.
+  const snapshot = await getDocs(teamListQuery(adminTeamRoles));
+  return snapshot.docs
+    .map((record) => ({ uid: record.id, ...record.data() }))
+    .filter((employee) => !employee.archivedAt && employee.uid !== profile.uid);
+}
+
 // The Admin directory: the whole role list rather than a per-caller subset, so
 // this stays the complete employee list no matter how many employees exist.
 async function getDirectoryProfiles(profile) {
@@ -471,12 +493,11 @@ async function getAssignableProfiles(profile) {
 }
 
 async function getClientRecords(profile, teamProfiles) {
-  // Strict employee-level isolation (§3/§5): a Senior Technical or Social Media
-  // caller sees only clients assigned to their own UID plus clients they
-  // personally handed out (assignedBy == self) — never the rest of their
-  // team's clients. The team UID set is therefore excluded from the query for
-  // those two roles; the team map is still passed in so "Assigned by" renders
-  // the right names.
+  // Employee-level isolation: a caller sees clients assigned to its own UID,
+  // clients it personally handed out (assignedBy == self, including the
+  // delegated "Assigned by" stamp), and — except for the strict owner-scope
+  // roles — the clients of the team it staffs. The team map still renders the
+  // right names.
   const isStrictOwnerScope =
     profile.role === "senior_technical" || profile.role === "social_media";
   const visibleUids = [
@@ -502,19 +523,18 @@ async function getClientRecords(profile, teamProfiles) {
               query(collection(db, "clients"), where("assignedTo", "in", chunk)),
             ),
           ),
-          // The "personally assigned" half of the strict scope: every client
-          // this caller handed out, whoever currently holds it. The read rule
-          // allows assignedBy == caller for exactly these roles.
-          ...(isStrictOwnerScope
-            ? [
-                getDocs(
-                  query(
-                    collection(db, "clients"),
-                    where("assignedBy", "==", profile.uid),
-                  ),
-                ),
-              ]
-            : []),
+          // The "personally assigned" half of the scope: every client this
+          // caller handed out, whoever currently holds it. This used to be
+          // restricted to the strict owner-scope roles, but with the delegated
+          // "Assigned by" picker any role may now be stamped as the visible
+          // assigner, so every non-admin caller runs this query too. The read
+          // rule allows assignedBy == caller for every active role.
+          getDocs(
+            query(
+              collection(db, "clients"),
+              where("assignedBy", "==", profile.uid),
+            ),
+          ),
         ]);
   const names = new Map(
     teamProfiles.map((employee) => [employee.uid, employee.name]),
@@ -575,12 +595,10 @@ async function getEmployees(profile) {
   if (!allowed) {
     throw new Error("You are not authorized to view employee records.");
   }
-  // The whole directory is readable by an Admin that holds manage_employees (see
-  // canListEmployees in firestore.rules); every other role is scoped to the
-  // technical roles it may actually see, so its list stays a team list.
-  const employees = profile.role === "admin"
-    ? await getDirectoryProfiles(profile)
-    : await getTeamProfiles(profile);
+  // Assigned-by is an audit assignment stamp, separate from Assigned employee.
+  // Return active staff at peer level as well as staff below the caller, not
+  // only employees this account can assign a case to.
+  const employees = await getAssignerProfiles(profile);
   return employees.filter((employee) => employee.uid !== profile.uid);
 }
 
@@ -1098,6 +1116,20 @@ async function createClient(caller, input, { bankerScoped = false } = {}) {
     }
   }
 
+  // Delegated "Assigned by": resolve the selected employee from the same
+  // role-scoped directory as the form and verify the account is active.
+  // This stamp also makes the selected employee see the case in its portal.
+  let assigner = caller;
+  const delegatedAssignerUid = String(input.assignedBy || "").trim();
+  if (!isScopedBanker && delegatedAssignerUid && delegatedAssignerUid !== caller.uid) {
+    const assigners = await getAssignerProfiles(caller);
+    const delegate = assigners.find((employee) => employee.uid === delegatedAssignerUid);
+    if (!delegate || delegate.status !== "active") {
+    throw new Error('Selected "Assigned by" employee is not available.');
+    }
+    assigner = delegate;
+  }
+
   const cell = normalizeDigitField(input.cell, "Cell number", 11);
   const cnic = normalizeDigitField(input.cnic, "CNIC", 13);
   const email = String(input.email || "").trim();
@@ -1189,10 +1221,13 @@ async function createClient(caller, input, { bankerScoped = false } = {}) {
     cnic,
     assignedTo,
     owner: target.name,
-    assignedBy: caller.uid,
+    // Assignment ownership (§6): when a teammate was picked as "Assigned by",
+    // the delegate's identity is stamped instead of the creator's. The audit
+    // fields keep the real writer so accountability is never lost.
+    assignedBy: assigner.uid,
     assignedByUid: caller.uid,
     assignedByRole: caller.role,
-    assignedByName: caller.name || "",
+    assignedByName: assigner.name || caller.name || "",
     assignedAt: serverTimestamp(),
     assignmentHistory: [
       { from: null, to: assignedTo, changedBy: caller.uid, changedAt: new Date() },

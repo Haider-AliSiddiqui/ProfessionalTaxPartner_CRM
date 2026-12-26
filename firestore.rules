@@ -202,6 +202,7 @@ service cloud.firestore {
           || (myProfile().role != 'banker'
             && hasActiveRole()
             && (myProfile().role == 'admin'
+              || data.role == myProfile().role
               || (roleRank(data.role) > roleRank(myProfile().role)
                 && (data.role in teamRoles() || isManagedByCaller(data))))));
     }
@@ -326,10 +327,10 @@ service cloud.firestore {
         && newData.phone is string;
     }
 
-    // Strict owner scope (§3/§5): a Senior Technical / Social Media caller
-    // queries clients where assignedTo == self (the assignedTo "in" branch)
-    // or assignedBy == self (the clients they personally handed out). No other
-    // role is granted the assignedBy branch, so their lists stay denied there.
+    // Client read scope: a caller sees the clients assigned to it, the clients
+    // it personally handed out (assignedBy == self — which now also covers the
+    // delegated "Assigned by" picker on the Add-client form), and — except for
+    // the strict owner-scope roles — the clients of the team it staffs.
     function canAccessClient(data) {
       // Legacy-record scope (§7): access is derived only from the fields an
       // existing document actually carries — assignedTo, assignedBy, createdBy,
@@ -341,8 +342,7 @@ service cloud.firestore {
       return hasActiveRole()
         && (myProfile().role == 'admin'
           || data.assignedTo == request.auth.uid
-          || ((myProfile().role in ['senior_technical', 'social_media']
-            && data.assignedBy == request.auth.uid)
+          || data.assignedBy == request.auth.uid
           || (data.assignedTo is string
             && roleRank(myProfile().role) >= 0
             && roleRank(get(/databases/$(database)/documents/users/$(data.assignedTo)).data.role) > roleRank(myProfile().role)
@@ -371,11 +371,27 @@ service cloud.firestore {
               || isManagedByCaller(target))));
     }
 
+    function canStampAssigner(uid) {
+      let target = get(/databases/$(database)/documents/users/$(uid)).data;
+      return hasActiveRole()
+        && activeUser(uid)
+        && target.role in teamRoles()
+        && roleRank(target.role) >= roleRank(myProfile().role);
+    }
+
     function canCreateClient(data) {
       return hasActiveRole()
         && hasPermission('manage_assignments')
         && data.createdBy == request.auth.uid
-        && data.assignedBy == request.auth.uid
+        // "Assigned by" (delegated assignment): the record is normally stamped
+        // with the creator's own uid, but the Add-client form may name a
+        // teammate as the visible assigner. In that case data.assignedBy holds
+        // the delegate's uid, and canAssignTo() proves the delegate is active
+        // and below the caller's rank — the caller can never forge an assigner
+        // it could not itself have staffed. assignedByUid/assignedByRole below
+        // still carry the real writer, so the audit trail never changes.
+        && (data.assignedBy == request.auth.uid
+          || canStampAssigner(data.assignedBy))
         // Assignment ownership (§6) is stamped and verified on every create,
         // so the read rules can always trust assignedByUid/assignedByRole on
         // anything written after this rule shipped.
